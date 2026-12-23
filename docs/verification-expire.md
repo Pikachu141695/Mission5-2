@@ -155,6 +155,13 @@ CONFIG SET maxmemory 8 → SET k old → EXPIRE k 1 → SET other 123 → SET k 
   GET k "new" · TTL k (integer) -1 · 힙 항목 1개 → 0개
 ```
 
+번호 확인이 꼭 필요한지 보려고, `_match`가 키 이름만 보도록 바꿔 둘째 경우를 실행했습니다. 바꾼 쪽은 새 값을 지웁니다.
+
+```text
+번호 확인: GET k → "new"
+키 이름만: GET k → (nil)
+```
+
 같은 키의 만료를 만 번 다시 걸어도 힙은 17개를 넘지 않습니다.
 
 ```text
@@ -241,6 +248,39 @@ mini-redis> exit
 ```
 
 키가 있으면 그 자리에서 지우고 `(integer) 1`, 이미 없으면 `(integer) 0`입니다. 만료이므로 `evicted_keys`는 0입니다.
+
+만료를 다시 거는 경우와 잘못된 초입니다. `TTL k`가 `3`으로 나온 뒤 1.5초, 오류 다음의 `TTL k` 뒤 2초를 기다렸습니다.
+
+```text
+$ python3 main.py
+mini-redis> SET k v
+OK
+mini-redis> EXPIRE k 100
+(integer) 1
+mini-redis> EXPIRE k 3
+(integer) 1
+mini-redis> TTL k
+(integer) 3
+mini-redis> GET k
+"v"
+mini-redis> TTL k
+(integer) 2
+mini-redis> EXPIRE k 1.5
+(error) ERR value is not an integer or out of range
+mini-redis> TTL k
+(integer) 2
+mini-redis> TTL k
+(integer) -2
+mini-redis> EXPIRE k 0
+(integer) 0
+mini-redis> TTL k
+(integer) -2
+mini-redis> exit
+```
+
+- `EXPIRE`는 남은 시간에 더하지 않고 지금부터 새로 셉니다. 100초를 3초로 줄였고, 옛 100초 항목은 무시됩니다.
+- `GET`은 만료를 늘리지 않습니다. 1.5초 뒤 `TTL k`가 `2`입니다.
+- `1.5`처럼 정수가 아닌 초는 오류이고 원래 만료가 그대로 남습니다.
 
 ## 7. 명령별 경계 규칙
 

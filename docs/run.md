@@ -317,3 +317,115 @@ mini-redis> exit
 ```
 
 음수, 문자, 소수, `10mb`는 모두 정수가 아니거나 범위 밖이라 거절하고 상한은 100으로 남습니다. `0`은 무제한입니다. `CONFIG GET`은 지금 설정을 보려고 더한 명령입니다.
+
+## 8. 상한을 0으로 바꾸기
+
+```text
+$ python3 main.py
+mini-redis> CONFIG SET maxmemory 8
+OK
+mini-redis> SET a 111
+OK
+mini-redis> SET b 222
+OK
+mini-redis> INFO memory
+used_memory:8
+maxmemory:8
+evicted_keys:0
+mini-redis> CONFIG SET maxmemory 7
+OK
+mini-redis> INFO memory
+used_memory:4
+maxmemory:7
+evicted_keys:1
+mini-redis> CONFIG SET maxmemory 0
+OK
+mini-redis> SET c 1234567890
+OK
+mini-redis> INFO memory
+used_memory:15
+maxmemory:0
+evicted_keys:1
+mini-redis> KEYS
+1. "c"
+2. "b"
+mini-redis> exit
+```
+
+- 상한 8에 8바이트가 들어 있을 때는 비우지 않습니다. 상한과 같은 것은 넘은 것이 아닙니다.
+- 7로 낮추면 필요한 것은 1바이트뿐이지만 키 단위로 지우므로 `a`(4바이트)가 비워집니다.
+- 0으로 바꾸면 무제한이라 11바이트인 `c`도 저장되고 `evicted_keys`는 1 그대로입니다. 비워진 `a`는 돌아오지 않습니다.
+
+## 9. SET의 세 경우: 기존 키, 만료된 키, 너무 큰 값
+
+`EXPIRE k 1` 뒤 1.3초를 기다리고 다음 `SET`을 입력했습니다.
+
+```text
+$ python3 main.py
+mini-redis> CONFIG SET maxmemory 8
+OK
+mini-redis> SET x 1
+OK
+mini-redis> SET k old
+OK
+mini-redis> SET k newer
+OK
+mini-redis> INFO memory
+used_memory:8
+maxmemory:8
+evicted_keys:0
+mini-redis> EXPIRE k 1
+(integer) 1
+mini-redis> SET k 1234567890
+(error) OOM command not allowed when used_memory > 'maxmemory'
+mini-redis> GET k
+(nil)
+mini-redis> INFO memory
+used_memory:2
+maxmemory:8
+evicted_keys:0
+mini-redis> SET k v
+OK
+mini-redis> TTL k
+(integer) -1
+mini-redis> KEYS
+1. "k"
+2. "x"
+mini-redis> exit
+```
+
+- `SET k newer`: 옛 `k`(4바이트)를 먼저 빼고 새 6바이트를 셈하므로 `x`를 비우지 않고 정확히 8이 됩니다.
+- 만료된 `k`에 11바이트를 저장하면 OOM입니다. 옛 값은 이미 만료되어 `GET k`가 `(nil)`이고 사용량은 `x`의 2뿐입니다.
+- 만료된 뒤의 `SET k v`는 새 키라서 `TTL k`가 `-1`입니다.
+
+## 10. 실제 Redis와 비교
+
+Redis 6.0.16을 별도 컨테이너에 설치해 실행했습니다.
+
+```text
+$ redis-cli TTL color
+(integer) 4
+$ redis-cli PTTL color
+(integer) 4291
+$ redis-cli CONFIG GET maxmemory-policy
+1) "maxmemory-policy"
+2) "noeviction"
+$ redis-cli INFO memory | grep -E "^(used_memory|maxmemory):"
+used_memory:871680
+maxmemory:0
+$ redis-cli CONFIG SET maxmemory 20
+OK
+$ redis-cli SET fruit apple
+(error) OOM command not allowed when used memory > 'maxmemory'.
+```
+
+이 저장소는 같은 상황(만료 5초, 0.7초 뒤)에서 `5`를 냅니다.
+
+```text
+mini-redis> EXPIRE color 5
+(integer) 1
+mini-redis> TTL color
+(integer) 5
+```
+
+차이를 정리한 표는 [README](../README.md#실제-redis와-다른-점)에 있습니다.
