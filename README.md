@@ -1,46 +1,172 @@
 # Mission 5-2 · 오래된 데이터를 알아서 비우는 Mini Redis
 
-[Mission 5-1](https://github.com/Pikachu141695/Mission5-1)의 Mini Redis에 데이터를 지우는 규칙 두 가지를 더했습니다. 메모리 상한을 넘으면 가장 오래 사용하지 않은 키부터 지우고(LRU), 키에 유효 시간을 걸면 시간이 지난 뒤 지웁니다(TTL). 5-1의 자료구조 모듈 3개는 고치지 않고 그대로 씁니다. 표준 라이브러리만 쓰므로 설치할 것이 없습니다.
+[Mission 5-1](https://github.com/Pikachu141695/Mission5-1)의 키-값 저장소(이름을 붙여 값을 넣고 꺼내는 프로그램)에 지우는 규칙 두 가지를 더했습니다. 메모리 상한을 넘으면 가장 오래 사용하지 않은 키부터 지우고(LRU), 유효 시간을 건 키는 시간이 지나면 지워서(TTL), 데이터가 끝없이 쌓이지 않게 합니다.
 
-- 저장소: <https://github.com/Pikachu141695/Mission5-2>
-- 필요한 버전: Python 3.10 이상
-- 문서의 출력을 얻은 환경: Docker 컨테이너(Ubuntu 22.04.5, Python 3.10.12)에서 저장소를 새 폴더에 복사해 실행했습니다. Python 3.13.18(Ubuntu 24.04.5)에서도 버전 표시, 걸린 시간, 테스트 이름 표기를 빼면 출력이 같았습니다(시간과 메모리를 재는 `check_scale.py`의 값은 환경마다 다릅니다).
+## 한눈에 보기
 
-## 요구사항과 증거
+| 항목 | 내용 |
+| --- | --- |
+| 만든 것 | `mini-redis>` 입력창의 키-값 저장소. 상한을 넘으면 오래 안 쓴 키를, 만료되면 그 키를 지움 |
+| 사용 기술 | Python 표준 라이브러리만 사용. 해시 맵, 연결 리스트, 최소 힙은 5-1 코드를 그대로 사용 |
+| 확인한 환경 | Ubuntu 22.04와 24.04, Python 3.10부터 3.13까지 (과제 조건은 3.10 이상) |
+| 필수 요구사항 | 달성표의 필수 32개 항목을 모두 충족 |
+| 보너스 과제 | 1개 중 1개 완료: 사용 횟수 기준(LFU)으로 비우기와 LRU 비교 |
+| 자동 시험 | [54개 모두 통과](#4-자동-시험) |
+| 저장소 | <https://github.com/Pikachu141695/Mission5-2> |
 
-| 요구사항 | 구현 위치 | 결정적인 출력 | 설명 |
+## 둘러보는 순서
+
+위에서부터 차례로 보면 지우는 규칙 두 가지를 써 본 뒤, 그 안의 자료구조와 두 규칙이 겹치는 경우로 내려갑니다. 링크를 누르면 실제 실행 결과나 설명이 나옵니다.
+
+| # | 볼 것 | 핵심 |
+| --- | --- | --- |
+| 1 | [실행 화면](#실행-화면) | 상한을 넘게 저장하면 가장 오래 안 쓴 키가 알아서 지워집니다. 한 쌍이 상한보다 크면 거절합니다. |
+| 2 | [사용 순서](#목표-1-해시-맵과-이중-연결-리스트로-사용-순서를-한-번에-갱신) | `GET`으로 읽은 키는 맨 앞으로 갑니다. 해시 맵과 연결 리스트를 이어서 키가 많아도 바로 옮깁니다. |
+| 3 | [만료와 최소 힙](#목표-2-최소-힙이-만료-시간-관리에-맞는-이유) | 만료가 가장 이른 키가 힙 맨 위에 있어, 명령마다 맨 위부터 보면 됩니다. |
+| 4 | [비우는 흐름](#목표-3-상한을-넘었을-때-사용량을-갱신하고-비우는-흐름) | 사용량은 키와 값의 바이트 합입니다. 자리를 먼저 만들고 넣어서 상한을 넘는 순간이 없습니다. |
+| 5 | [두 규칙이 겹칠 때](#목표-4-만료와-사용-순서가-맞물릴-때의-경계-규칙) | 만료된 키부터 치운 뒤에 명령을 처리합니다. 사용 순서는 `SET`과 성공한 `GET`만 바꿉니다. |
+| 6 | [100만 개 측정](#키가-100만-개일-때) | 평균 시간은 거의 그대로지만, 명령 하나가 몇 초씩 걸리는 때도 있습니다. |
+| 7 | [LFU 보너스](#보너스-과제) | 비우는 기준을 사용 횟수로 바꾸면, 같은 명령에도 다른 키가 지워집니다. |
+
+### 짧은 시연
+
+저장소를 새로 받은 폴더에서 2026-12-24(한국 시간)에 실행한 결과입니다(Ubuntu 24.04.5, Python 3.13.18). 첫 줄만 셸 명령이고, 나머지 7개는 `mini-redis>` 뒤에 차례로 입력합니다. 마지막 `TTL color`는 4초를 기다린 뒤 입력합니다.
+
+```text
+$ python3 main.py
+mini-redis> SET color red
+OK
+mini-redis> SET fruit apple
+OK
+mini-redis> GET color
+"red"
+mini-redis> CONFIG SET maxmemory 10
+OK
+mini-redis> KEYS
+1. "color"
+mini-redis> EXPIRE color 3
+(integer) 1
+mini-redis> TTL color
+(integer) -2
+```
+
+- `CONFIG SET maxmemory 10`: 두 쌍은 8 + 10 = 18바이트라 상한 10을 넘으므로, 그 자리에서 비웁니다.
+- `KEYS`: 먼저 저장한 `color`가 남고 `fruit`이 지워졌습니다. `GET color`가 `color`를 방금 쓴 키로 바꿨기 때문입니다. `GET color`를 빼고 실행하면 반대로 `fruit`이 남습니다.
+- `TTL color`: `-2`는 없는 키라는 뜻입니다. `DEL`을 하지 않았는데 3초가 지나 사라졌습니다.
+
+끝낼 때는 `exit`를 입력합니다. Windows에서는 `python3` 대신 `python`을 씁니다.
+
+## 요구사항 달성표
+
+과제에 적힌 요구사항을 항목별로 옮기고, 실제 출력과 확인할 곳을 붙였습니다. O는 충족, △는 일부 충족, X는 하지 않은 것입니다.
+
+### 메모리 상한과 비우기
+
+| 요구사항 | 달성 | 실제 결과 | 확인할 곳 |
 | --- | --- | --- | --- |
-| `CONFIG SET maxmemory`. 0은 무제한, 음수와 비정수는 오류 | `main.py`의 `set_config`, `parse_integer` | `CONFIG SET maxmemory -1` → `(error) ERR value is not an integer or out of range` | [실행 기록 7](docs/run.md#7-설정값과-인자의-오류) |
-| 새 상한을 넘으면 바로 비우기 | `store.py`의 `set_maxmemory` | 상한을 11로 낮추면 `used_memory:10`, `evicted_keys:2` | [실행 기록 5](docs/run.md#5-상한을-현재-사용량보다-낮추기) |
-| `INFO memory`의 세 값 | `main.py`의 `format_memory` | `used_memory:19` / `maxmemory:20` / `evicted_keys:1` | [실행 화면](#실행-화면) |
-| 사용량은 키와 값의 UTF-8 바이트 합 | `record.py`의 `byte_size` | `SET 이름 서울` 뒤 `used_memory`가 5에서 17 | [실행 기록 6](docs/run.md#6-한글의-바이트-수) |
-| 넘으면 가장 오래 쓰지 않은 키부터 제거 | `eviction.py`의 `LruPolicy`, `store.py`의 `_make_room` | `color`를 조회한 뒤 넘기면 `KEYS`에 `"color"`, `"city"` | [목표 1](#목표-1-해시-맵과-이중-연결-리스트로-사용-순서를-한-번에-갱신) |
-| `evicted_keys` 누적, 만료는 제외 | `_make_room` | 만료로 자리가 나면 `evicted_keys:0` | [상한 기록 3](docs/verification-limit.md#3-분석-evicted_keys는-실제로-지워진-키-수와-같은가) |
-| 한 쌍이 상한보다 크면 OOM, 원래 값 유지 | `store.py`의 `put` | OOM 뒤에도 `GET k`가 `"hello"` | [실행 기록 4](docs/run.md#4-oom-새-키와-기존-키-덮어쓰기) |
-| 해시 맵 + 이중 연결 리스트, 순서 갱신 O(1) | `Record.node`, `move_to_front` | `GET` 평균: 키 1,000개 3.3, 100만 개 6.4마이크로초 | [목표 1](#목표-1-해시-맵과-이중-연결-리스트로-사용-순서를-한-번에-갱신) |
-| `EXPIRE`는 1 또는 0, 0 이하는 즉시 만료 | `store.py`의 `expire` | `EXPIRE k 0` → `(integer) 1`, 이어서 `GET k` → `(nil)` | [경계 기록 6](docs/verification-expire.md#6-expire의-0과-음수는-즉시-만료) |
-| `TTL`은 남은 초, `-1`, `-2` | `ttl` | `(integer) 5`, `(integer) -1`, `(integer) -2` | [실행 화면](#실행-화면) |
-| 남은 시간은 올림 | `ttl` | 약 0.5초 남았을 때 `(integer) 1` | [경계 기록 1](docs/verification-expire.md#1-만료된-키를-조회하면-nil) |
-| 최소 힙으로 관리, 모든 명령 전에 만료 확인 | `remove_expired`, `main.py`의 `execute` | 건 순서 `c a b`, 사라진 순서 `a b c` | [목표 2](#목표-2-최소-힙이-만료-시간-관리에-맞는-이유) |
-| 옛 만료 정보가 다른 데이터를 지우지 않음 | `_match`, `Record.expiry_id` | `GET k "new" · TTL k (integer) -1` | [경계 기록 4](docs/verification-expire.md#4-오래된-만료-정보가-다른-데이터를-지우지-않음) |
-| 만료 키 정리 시점과 방식, 선택한 이유 | `remove_expired`, `_cancel_expiry` | 만료 확인 0.46 → 0.43마이크로초(키 1,000 → 100만) | [정리 방식과 이유](#만료된-키를-정리하는-방식과-선택한-이유) |
-| 만료된 키는 없는 키로 취급(경계 표) | `execute` | `EXPIRE 키 60` → `(integer) 0`, `TTL 키` → `(integer) -2` | [목표 4](#목표-4-만료와-사용-순서가-맞물릴-때의-경계-규칙) |
-| 사용 순서 갱신은 `SET`과 성공한 `GET`만 | `store.py`의 `put`, `get` | 비워지는 순서가 `SET`, `GET`만 `b c a` | [목표 4](#목표-4-만료와-사용-순서가-맞물릴-때의-경계-규칙) |
-| 덮어쓰면 만료 해제 | `put` | `SET city busan` 뒤 `TTL city` → `(integer) -1` | [경계 기록 2](docs/verification-expire.md#2-기존-키의-값을-덮어쓰면-만료가-해제됨) |
-| `DEL`이 데이터, 만료, 사용 순서에 반영 | `_remove` | `DEL a` 뒤 `TTL a` -2, 다시 저장하면 -1 | [경계 기록 5](docs/verification-expire.md#5-del은-데이터-만료-정보-사용-순서에-모두-반영) |
-| 상한 유지와 제거 수 일치 | `check_limit.py` | `확인 시점 사용량 18 (상한 이하)`, 직접 센 9605 = `evicted_keys 9605` | [상한 기록](docs/verification-limit.md) |
-| 결과 예시 6화면 | 전체 | 1~4, 6은 글자까지 같음. 5는 `KEYS` 두 줄의 순서만 다름 | [실행 기록](docs/run.md) |
-| 기존 `main.py`에 추가, 새 진입점 없음 | `main.py`의 `run` | `python3 main.py` | [실행 방법](#실행-방법) |
-| 자료구조 모듈 재사용, 수정 없음 | `linked_list.py`, `hash_map.py`, `min_heap.py` | `Files - and hash_map.py are identical` | [경계 기록 10](docs/verification-expire.md#10-자료구조-모듈을-수정하지-않았음) |
-| `dict`, `set`, `collections`, `hash()`, 키 조회의 `in`·`index`·`count` 미사용 | 모든 `.py` | `금지 기능 합계 0건` | [제약 사항 확인](#제약-사항-확인) |
-| 파일을 나눈 이유와 한 파일일 때의 문제 | `main.py` → `store.py` → `eviction.py` → `record.py` | `store.py: 0건 · import time, typing, eviction, hash_map, min_heap, record` | [파일을 나눈 이유](#파일을-나눈-이유와-한-파일일-때의-문제) |
-| 새 핵심 클래스와 함수의 설명 | `store.py`, `eviction.py`, `record.py`, `main.py` | docstring(함수 첫 줄의 설명 문자열) | [파일 구조](#파일-구조) |
-| Python 3.10 이상, 표준 라이브러리만, `time.monotonic()` | `Store.__init__` | Python 3.10.12에서 `Ran 54 tests`, `OK` | [실행 방법](#실행-방법) |
-| 보너스: 비우는 기준 하나 더(LFU) | `eviction.py`의 `LfuPolicy` | 같은 명령에 LRU는 `home`, LFU는 `news`를 비움 | [보너스 과제](#보너스-과제) |
+| `CONFIG SET maxmemory bytes`로 상한 설정, 성공하면 `OK`. `0`은 무제한 | O | `0`으로 바꾼 뒤에는 11바이트인 `SET c 1234567890`도 `OK` | [기록](docs/run.md#8-상한을-0으로-바꾸기), [set_config 코드](main.py#L110-L124) |
+| 음수나 정수가 아닌 값은 `(error) ERR value is not an integer or out of range` | O | `-1`, `abc`, `1.5`, `10mb`가 모두 이 오류이고 `maxmemory:100` 그대로 | [기록](docs/run.md#7-설정값과-인자의-오류), [parse_integer 코드](main.py#L138-L145) |
+| 저장된 데이터가 새 상한을 넘으면 바로 비우기 | O | 사용량 20에서 상한을 11로 낮추면 `used_memory:10`, `evicted_keys:2` | [기록](docs/run.md#5-상한을-현재-사용량보다-낮추기), [set_maxmemory 코드](store.py#L137-L140) |
+| `INFO memory`는 `used_memory`, `maxmemory`, `evicted_keys` 출력 | O | `used_memory:19`, `maxmemory:20`, `evicted_keys:1` | [화면](#2-사용량-조회와-ttl의-세-가지-반환), [format_memory 코드](main.py#L153-L159) |
+| 사용량은 키와 값의 UTF-8 바이트 합(자료구조 제외). 저장·갱신 때 정확히 반영 | O | `SET 이름 서울`로 5에서 17. 10000번 저장 중 따로 더한 값과 다른 적 0번 | [기록](docs/run.md#6-한글의-바이트-수), [상한 기록](docs/verification-limit.md), [byte_size 코드](record.py#L6-L9) |
+| 상한을 넘으면 저장된 전체 키 중 가장 오래 안 쓴 키부터 제거 | O | `color`를 조회한 뒤 넘기면 `fruit`이 비워지고 `color`가 남음 | [기록](docs/run.md#2-결과-예시-화면-5-조회한-키가-남음), [_make_room 코드](store.py#L169-L173), [victim 코드](eviction.py#L41-L44) |
+| 비운 키 수는 `evicted_keys`에 누적, 만료로 지운 키는 제외 | O | 만료로 자리가 난 저장 뒤 `evicted_keys:0`, 비운 저장 뒤 `evicted_keys:1` | [기록](docs/verification-expire.md#8-만료와-비우기가-한-명령에서-겹칠-때), [_make_room 코드](store.py#L169-L173) |
+| 한 쌍이 상한보다 크면 OOM 오류, 값 갱신에 실패하면 원래 값 유지 | O | `(error) OOM command not allowed when used_memory > 'maxmemory'` 뒤에도 `"hello"` | [기록](docs/run.md#4-oom-새-키와-기존-키-덮어쓰기), [put 코드](store.py#L39-L43) |
+| 해시 맵과 이중 연결 리스트를 결합해 사용 순서 갱신을 O(1)에 처리 | O | `GET` 평균: 키 1,000개에서 3.3, 100만 개에서 6.4마이크로초 | [설명](#목표-1-해시-맵과-이중-연결-리스트로-사용-순서를-한-번에-갱신), [touch 코드](eviction.py#L30-L33), [move_to_front 코드](linked_list.py#L63-L69) |
+
+### 만료 시간
+
+| 요구사항 | 달성 | 실제 결과 | 확인할 곳 |
+| --- | --- | --- | --- |
+| `EXPIRE key seconds`는 성공 1, 키 없으면 0. 0 이하 초는 바로 지우고 1 | O | `EXPIRE k 0`은 `(integer) 1`, 같은 명령을 다시 하면 `(integer) 0` | [기록](docs/verification-expire.md#6-expire의-0과-음수는-즉시-만료), [expire 코드](store.py#L103-L118) |
+| `TTL key`는 남은 초, 만료가 없으면 `-1`, 키가 없으면 `-2` | O | `(integer) 5`, `(integer) -1`, `(integer) -2` | [화면](#2-사용량-조회와-ttl의-세-가지-반환), [ttl 코드](store.py#L120-L128) |
+| 남은 만료 시간은 올림 | O | 약 0.5초 남았을 때 `(integer) 1` | [기록](docs/verification-expire.md#1-만료된-키를-조회하면-nil), [ttl 코드](store.py#L127-L128) |
+| 코드로 구현한 최소 힙으로 관리, 모든 명령 전에 맨 위를 확인해 만료 키를 비움 | O | `c`, `a`, `b` 순서로 걸어도 `a`, `b`, `c` 순서로 사라짐 | [기록](docs/verification-expire.md#9-만료-시각이-빠른-것부터-비워짐), [remove_expired 코드](store.py#L90-L101), [execute 코드](main.py#L66-L69) |
+| 만료를 바꾸거나 키를 지워도 옛 만료 정보가 다른 데이터를 지우지 않음 | O | 덮어쓴 값은 1.1초 뒤에도 `GET k "new" · TTL k (integer) -1` | [기록](docs/verification-expire.md#4-오래된-만료-정보가-다른-데이터를-지우지-않음), [_match 코드](store.py#L196-L205), [시험](tests/test_store.py#L264-L342) |
+| 만료 키의 정리 시점과 방식을 정하고, 이유를 경계 규칙 확인 기록에 작성 | O | 명령 직전에 전부 삭제. 확인 시간 0.46(키 1,000개), 0.43마이크로초(100만 개) | [기록](docs/verification-expire.md#3-만료된-키를-정리하는-시점과-방식-선택한-이유), [설명](#만료된-키를-정리하는-방식과-선택한-이유) |
+
+### 명령별 경계 규칙
+
+| 요구사항 | 달성 | 실제 결과 | 확인할 곳 |
+| --- | --- | --- | --- |
+| 상한과 만료가 동작하는 명령행 저장소. 기존 `main.py`에 추가, 새 진입점 없음 | O | 저장소 실행은 `python3 main.py` 하나 | [시연](#짧은-시연), [run 코드](main.py#L172-L186) |
+| 만료된 키는 없는 키로 취급(경계 규칙 표의 명령 10개) | O | `GET 키`는 `(nil)`, `EXPIRE 키 60`은 `(integer) 0`, `TTL 키`는 `(integer) -2` | [기록](docs/verification-expire.md#7-명령별-경계-규칙), [설명](#목표-4-만료와-사용-순서가-맞물릴-때의-경계-규칙) |
+| 사용 순서 갱신은 `SET`과 성공한 `GET`만 | O | `a`에 실행하면 `SET`, `GET`만 비우는 순서가 `b c a`로 바뀜 | [기록](docs/verification-expire.md#7-명령별-경계-규칙), [get 코드](store.py#L59-L65), [시험](tests/test_store.py#L134-L151) |
+| 기존 키의 값을 덮어쓰면 만료 해제 | O | `SET city busan` 뒤 `TTL city`는 `(integer) -1` | [기록](docs/verification-expire.md#2-기존-키의-값을-덮어쓰면-만료가-해제됨), [put 코드](store.py#L45-L49) |
+| 키를 삭제하면 데이터, 만료 정보, 사용 순서 기록에 모두 반영 | O | `DEL a` 뒤 `TTL a`는 `-2`, 다시 저장하면 `-1` | [기록](docs/verification-expire.md#5-del은-데이터-만료-정보-사용-순서에-모두-반영), [_remove 코드](store.py#L175-L183) |
+
+### 확인 기록과 결과 예시
+
+| 요구사항 | 달성 | 실제 결과 | 확인할 곳 |
+| --- | --- | --- | --- |
+| 상한 초과 때 제거된 키와 유지된 키를 확인한 실행 결과 | O | `GET color`는 `(nil)`, 남은 `fruit`은 `"apple"`, `city`는 `"seoul"` | [화면](#1-상한을-넘겼을-때의-비우기와-oom), [기록](docs/run.md#1-1-상한을-넘겼을-때의-비우기-남은-키-oom) |
+| 상한 유지 확인 기록: 여러 키를 저장해도 사용량이 상한 이하 | O | `확인 시점 사용량 18 (상한 이하)`, 10000번 저장 중 상한 초과 0번 | [화면](#3-상한-유지-확인), [기록](docs/verification-limit.md) |
+| 상한 유지 확인 기록: `evicted_keys`가 실제 제거 수와 일치 | O | `사라진 키를 직접 센 수 9605`, `evicted_keys 9605` | [분석](docs/verification-limit.md#3-분석-evicted_keys는-실제로-지워진-키-수와-같은가), [check_random 코드](check_limit.py#L83-L104) |
+| 만료와 비우기 경계 규칙 확인 기록 1장: `(nil)`, 만료 해제, 정리 방식 설명 | O | 1절, 2절, 3절에 있음. 고친 모듈이 없어 결함 수정 기록은 없음 | [기록](docs/verification-expire.md) |
+| 결과 예시 6화면 | O | 1~4번과 6번은 글자까지 같음. 5번은 `KEYS` 두 줄의 순서만 다름 | [기록](docs/run.md), [시험](tests/test_examples.py#L88-L104), [시험 결과](#4-자동-시험) |
+| Markdown 문서, 출력은 코드 블록의 원문, 비밀 값 없음. 선택 이유와 결과 분석 | O | `docs/`의 산출물 문서 3개에 실행 환경을 적고 출력을 글자로 남김 | [실행 기록](docs/run.md), [상한 분석](docs/verification-limit.md#2-분석-사용량은-상한-이하였는가), [저장소](https://github.com/Pikachu141695/Mission5-2) |
+
+### 제약 사항과 개발 환경
+
+| 요구사항 | 달성 | 실제 결과 | 확인할 곳 |
+| --- | --- | --- | --- |
+| Python 3.10 이상, 표준 라이브러리만, `main.py`로 실행, 시간은 `time.monotonic()` | O | 3.10부터 3.13까지 `Ran 54 tests`, `OK` | [시험 결과](#4-자동-시험), [monotonic 코드](store.py#L23) |
+| `dict`, `set`, `collections`, `hash()` 미사용 | O | `금지 기능 합계 0건` | [확인](#제약-사항-확인), [검사 코드](check_constraints.py#L44-L69) |
+| 버킷 배열은 번호와 길이만 사용, 확장 때 재배치. 키 조회에 `in` 등 없음, 순서는 `LinkedList` | O | 버킷 배열의 메서드, 직접 반복, 자르기까지 검사해 `0건` | [_resize 코드](hash_map.py#L108-L116), [확인](#제약-사항-확인) |
+| 5-1의 `linked_list.py`, `hash_map.py`, `min_heap.py`를 수정 없이 재사용 | O | `Files - and hash_map.py are identical` | [기록](docs/verification-expire.md#10-자료구조-모듈을-수정하지-않았음) |
+| 정책용 파일 추가는 가능, 진입점은 `main.py`. 새 핵심 클래스와 함수에 설명 | O | `store.py: 0건 · import time, typing, eviction, hash_map, min_heap, record` | [파일 구조](#파일-구조), [나눈 이유](#파일을-나눈-이유와-한-파일일-때의-문제), [설명 문자열](store.py#L39-L40) |
+| 네트워크, 영속성, 복잡한 자료형, 동시성 없음. Redis가 아닌 과제 규칙을 따름 | O | 값은 문자열뿐이고 끝내면 사라짐 | [run 코드](main.py#L172-L186), [Redis와 비교](#실제-redis와-다른-점) |
+
+### 보너스 과제 (LFU)
+
+| 요구사항 | 달성 | 실제 결과 | 확인할 곳 |
+| --- | --- | --- | --- |
+| 다른 기준(LFU)의 정책 추가. 비우기 흐름은 그대로, 고르는 기준만 변경 | O | 비우는 `_make_room`은 같고 정책의 `victim()`만 다름 | [설명](docs/bonus.md#1-바꾼-것은-고르는-기준뿐), [LfuPolicy 코드](eviction.py#L47-L85) |
+| 같은 키 묶음에서 두 정책이 다르게 비우는 것 비교 | O | `allkeys-lru: 비운 키 home`, `allkeys-lfu: 비운 키 news` | [화면](#보너스-과제), [설명](docs/bonus.md#3-같은-키-묶음에서-다르게-비우는-것) |
+| 어느 상황에 어느 정책이 나은지와 바꾼 기준의 한계 | O | 일회용 키가 섞이면 1947 대 1032, 인기가 바뀌면 1980 대 491 | [비교](docs/bonus.md#4-어느-상황에-어느-정책이-나은가), [한계](docs/bonus.md#5-lfu의-한계와-바꾼다면) |
+
+## 과제 목표별 설명
+
+| 과제 목표 | 한 문장 답 | 자세히 |
+| --- | --- | --- |
+| 해시 맵과 이중 연결 리스트를 결합해 사용 순서를 한 번에 갱신할 수 있는 이유를 설명한다 | 해시 맵이 키의 리스트 칸을 바로 알려 주고, 이중 연결 리스트는 연결 몇 개만 바꿔 옮기므로 키가 많아도 일이 같습니다. | [목표 1](#목표-1-해시-맵과-이중-연결-리스트로-사용-순서를-한-번에-갱신) |
+| 최소 힙이 만료 시간 관리에 맞는 이유를 꺼내는 순서와 연결해 설명한다 | 힙은 만료가 가장 이른 것부터 꺼내므로, 맨 위가 아직이면 아래는 모두 아직이라 볼 필요가 없습니다. | [목표 2](#목표-2-최소-힙이-만료-시간-관리에-맞는-이유) |
+| 메모리 상한을 넘었을 때 사용량을 갱신하고 키를 비우는 흐름 전체를 설명한다 | 너무 큰 값은 거절하고, 아니면 옛 값을 뺀 뒤 자리가 날 때까지 오래 안 쓴 키를 지우고 새 값을 저장해 더합니다. | [목표 3](#목표-3-상한을-넘었을-때-사용량을-갱신하고-비우는-흐름) |
+| 만료와 사용 순서가 같은 명령에서 맞물릴 때의 경계 규칙을 설명한다 | 명령 전에 만료된 키를 지워 없는 키로 만들고, 사용 순서는 `SET`과 성공한 `GET`만 바꿉니다. | [목표 4](#목표-4-만료와-사용-순서가-맞물릴-때의-경계-규칙) |
+
+## 자주 묻는 질문
+
+### 만료를 건 키를 덮어쓰거나 지우면 힙의 항목은 어떻게 되나요?
+
+5-1의 힙에는 가운데 항목을 지우는 기능이 없어 옛 항목이 남습니다. 그래서 만료를 걸 때마다 새 번호를 붙여 레코드에도 적고, 꺼낼 때 번호가 같아야 지웁니다. 이 확인을 빼면 새로 저장한 값이 옛 만료 시각에 지워집니다. ([설명](#힙에-남은-옛-항목stale-entry을-가려내는-법))
+
+### 읽을 때만 만료를 확인하면 더 간단하지 않나요?
+
+간단하지만, 다시 읽지 않는 만료 키가 남아 `DBSIZE`, `KEYS`, `used_memory`가 틀립니다. 그 키가 자리를 차지해 살아 있는 키가 대신 비워질 수도 있습니다. 그래서 모든 명령 전에 힙을 보고 만료된 키를 모두 지웁니다. 대신 많은 키가 한꺼번에 만료되면 다음 명령 하나가 느려집니다. ([비교](#만료된-키를-정리하는-방식과-선택한-이유))
+
+### 왜 현재 시각이 아니라 `time.monotonic()`을 쓰나요?
+
+현재 시각(`time.time()`)은 컴퓨터 시계를 맞추면 앞뒤로 뛰어, 만료가 갑자기 앞당겨지거나 늦어집니다. `time.monotonic()`은 뒤로 가지 않고 흐른 시간만 재는 시계입니다. 대신 날짜로 바꿀 수 없어서, 데이터를 파일에 저장하는 기능을 더하면 방식을 바꿔야 합니다. ([설명](#시계로-timemonotonic을-쓰는-이유))
+
+### 만료로 사라진 키와 상한 때문에 비운 키는 어떻게 구별하나요?
+
+`GET`은 둘 다 `(nil)`이라 그것만으로는 알 수 없습니다. `INFO memory`의 `evicted_keys`는 상한 때문에 비울 때만 늘고, 만료, `DEL`, 덮어쓰기로는 늘지 않습니다. 그래서 키가 없어졌는데 이 값이 그대로면 상한 때문에 지운 것이 아닙니다. ([기록](docs/verification-expire.md#8-만료와-비우기가-한-명령에서-겹칠-때))
+
+### 값 하나가 상한보다 크면 어떻게 되나요?
+
+저장하지 않고 OOM 오류를 냅니다. 이 검사를 가장 먼저 하므로 다른 키를 비우지 않고, 같은 키의 원래 값과 만료 시간도 그대로입니다. 이 검사를 빼면 모든 키를 비우고도 자리가 모자라 프로그램이 오류로 멈춥니다. ([기록](docs/run.md#4-oom-새-키와-기존-키-덮어쓰기))
+
+### LRU와 LFU 중 어느 쪽이 더 나은가요?
+
+상황에 따라 다릅니다. 한 번만 읽는 키가 많이 섞이면 사용 횟수를 보는 LFU가 인기 키를 더 잘 남깁니다. 인기가 바뀌면 옛 인기 키를 붙드는 LFU보다 LRU가 낫습니다. 기본은 LRU이고 `CONFIG SET maxmemory-policy allkeys-lfu`로 바꿉니다. ([비교](#보너스-과제))
+
+### 실제 Redis와 무엇이 다른가요?
+
+실제 Redis는 가장 오래된 키를 정확히 고르지 않고, 키 몇 개를 뽑아 그중에서 고르는 근사 방식으로 메모리를 아낍니다. 만료는 접근할 때의 확인과 주기적인 무작위 검사를 섞습니다. `TTL`은 반올림하고, `used_memory`에는 내부 구조까지 들어갑니다. ([비교표](#실제-redis와-다른-점))
 
 ## 실행 방법
 
-저장소 폴더에서 실행합니다. Windows에서는 `python3` 대신 `python`을 씁니다.
+저장소 폴더에서 실행합니다. 필요한 버전은 Python 3.10 이상이고 설치할 것은 없습니다. Windows에서는 `python3` 대신 `python`을 씁니다.
 
 ```bash
 python3 main.py                # 저장소 실행 (exit 또는 quit으로 종료)
@@ -52,20 +178,15 @@ python3 check_constraints.py   # 금지 기능 검사
 python3 -m unittest            # 테스트
 ```
 
-`check_*.py`는 확인용 도구이고 저장소의 진입점은 `main.py` 하나입니다.
-
-```text
-$ python3 -m unittest
-......................................................
-----------------------------------------------------------------------
-Ran 54 tests in 6.705s
-
-OK
-```
+`check_*.py`는 확인용 도구이고 저장소의 진입점은 `main.py` 하나입니다. `python3 -m unittest`의 결과는 [자동 시험](#4-자동-시험)에 있습니다.
 
 ## 실행 화면
 
-결과 예시의 첫 화면입니다. `city`를 저장하면 8 + 10 + 9 = 27로 상한 20을 넘어, 가장 오래 쓰지 않은 `color`가 비워집니다.
+문서의 출력을 얻은 환경: Docker 컨테이너(Ubuntu 22.04.5, Python 3.10.12)에서 저장소를 새 폴더에 복사해 실행했습니다. Python 3.13.18(Ubuntu 24.04.5)에서도 버전 표시, 걸린 시간, 테스트 이름 표기를 빼면 출력이 같았습니다(시간과 메모리를 재는 `check_scale.py`의 값은 환경마다 다릅니다). 위의 짧은 시연과 아래의 버전별 자동 시험은 2026-12-24(한국 시간)에 Ubuntu 24.04.5에서 새로 얻었습니다.
+
+### 1. 상한을 넘겼을 때의 비우기와 OOM
+
+결과 예시의 첫 화면에, 남은 키를 확인하는 `KEYS`, `GET`, `EXISTS`를 더한 것입니다. `city`를 저장하면 8 + 10 + 9 = 27로 상한 20을 넘어, 가장 오래 쓰지 않은 `color`가 비워집니다.
 
 ```text
 $ python3 main.py
@@ -81,9 +202,20 @@ mini-redis> GET color
 (nil)
 mini-redis> SET note this-value-is-longer-than-the-cap
 (error) OOM command not allowed when used_memory > 'maxmemory'
+mini-redis> KEYS
+1. "fruit"
+2. "city"
+mini-redis> GET fruit
+"apple"
+mini-redis> GET city
+"seoul"
+mini-redis> EXISTS note
+(integer) 0
 ```
 
-같은 실행에서 사용량과 `TTL`의 세 가지 반환입니다.
+### 2. 사용량 조회와 TTL의 세 가지 반환
+
+같은 실행에서 이어진 화면입니다. 사용량 19는 남은 `fruit` 10과 `city` 9이고, 제거 수 1은 `color`입니다.
 
 ```text
 mini-redis> INFO memory
@@ -100,7 +232,54 @@ mini-redis> TTL none
 (integer) -2
 ```
 
-남은 키 확인과 나머지 화면은 [실행 기록](docs/run.md)에 있습니다.
+덮어쓰기와 만료된 키, 조회한 키가 남는 화면, OOM 뒤에 원래 값이 남는 화면, 상한 낮추기, 한글의 바이트 수, 설정 오류는 [실행 기록](docs/run.md)에 있습니다.
+
+### 3. 상한 유지 확인
+
+`check_limit.py`는 상한 20에 여섯 쌍을 저장해 확인한 뒤, 무작위 저장 10000번을 하며 사용량과 사라진 키를 셉니다. 중간 부분은 [상한 유지 확인 기록](docs/verification-limit.md)에 있습니다.
+
+```text
+$ python3 check_limit.py
+상한 20
+저장 시도 6건
+비운 키 3건
+제거 수 3
+확인 시점 사용량 18 (상한 이하)
+
+[무작위 저장 10000번, 키 500가지, 상한 1000]
+상한보다 커서 거절된 저장(OOM) 82번
+사용량이 상한을 넘은 횟수 0번, 가장 컸던 사용량 1000
+INFO의 사용량과 직접 더한 값이 달랐던 횟수 0번
+사라진 키를 직접 센 수 9605
+evicted_keys 9605
+```
+
+### 4. 자동 시험
+
+`python3 -m unittest`를 Python 3.10부터 3.13까지 차례로 실행한 결과입니다.
+
+```text
+$ date "+%Y-%m-%d %H:%M %Z"; grep PRETTY_NAME /etc/os-release
+2026-12-24 06:15 KST
+PRETTY_NAME="Ubuntu 24.04.5 LTS"
+$ for v in 3.10 3.11 3.12 3.13; do python$v --version; python$v -m unittest 2>&1 | grep -E '^(Ran|OK|FAILED)'; done
+Python 3.10.20
+Ran 54 tests in 7.686s
+OK
+Python 3.11.18
+Ran 54 tests in 6.579s
+OK
+Python 3.12.3
+Ran 54 tests in 6.214s
+OK
+Python 3.13.18
+Ran 54 tests in 6.180s
+OK
+```
+
+Ubuntu 22.04.5의 Python 3.10.12에서도 `Ran 54 tests in 6.705s`, `OK`였습니다.
+
+`tests/`에는 결과 예시 비교, 경계 상황(가짜 시계를 써서 기다리지 않고 확인), 무작위 명령을 기준 모델과 비교하는 시험이 있습니다.
 
 ## 파일 구조
 
@@ -121,13 +300,7 @@ mini-redis> TTL none
 
 ```text
 main.py: 0건 · import io, sys, store
-```
-
-```text
 eviction.py: 0건 · import linked_list, record
-```
-
-```text
 record.py: 0건 · import linked_list
 store.py: 0건 · import time, typing, eviction, hash_map, min_heap, record
 ```
@@ -144,7 +317,7 @@ store.py: 0건 · import time, typing, eviction, hash_map, min_heap, record
 
 실제 이득도 있습니다. LFU는 `eviction.py`에 클래스로 더했고 `_make_room`은 그대로입니다. 시험은 `Store(clock)`에 가짜 시계를 넣어 기다리지 않고 만료를 확인합니다. 대가는 명령 하나의 흐름을 따라가려면 파일 여러 개를 열어야 한다는 점입니다. 그래서 흐름을 한 줄로 적어 둡니다.
 
-`입력` → `main.tokenize` → `main.execute` → `store.remove_expired` → `store`의 명령 함수 → `eviction`의 `touch`/`add`/`victim` → `main`이 출력
+`main.tokenize`가 입력을 나누면, `main.execute`가 `store.remove_expired`를 먼저 부르고 `store`의 명령 함수를 실행합니다. 그 안에서 `eviction`의 `touch`, `add`, `victim`을 쓰고, 결과는 `main`이 출력합니다.
 
 ## 명령과 경계 규칙
 
@@ -285,7 +458,7 @@ mini-redis> KEYS
 | 넣지 않는 것 | 버킷 배열, 리스트 칸, 레코드, 힙 항목, 만료 시각, 파이썬 객체의 크기 |
 | 바뀌는 때 | 저장하면 더하고 덮어쓰기, `DEL`, 만료, 비우기에서 뺍니다. 명령마다 다시 더하지 않아 `INFO memory`가 O(1)입니다 |
 
-**코드에서.** `SET`은 `execute` → `store.py`의 `put`으로 갑니다. 그 전에 `execute`가 만료된 키를 모두 치웁니다.
+**코드에서.** `SET`은 `execute`를 거쳐 `store.py`의 `put`으로 갑니다. 그 전에 `execute`가 만료된 키를 모두 치웁니다.
 
 1. 새 레코드를 만들고 크기(키 바이트 + 값 바이트)를 잽니다.
 2. 크기가 상한보다 크면 아무것도 바꾸지 않고 OOM 오류를 냅니다.
@@ -495,7 +668,7 @@ Redis 6.0.16을 별도 컨테이너에서 실행해 비교했습니다([화면](
 
 | 항목 | 이 저장소(과제 규칙) | 실제 Redis |
 | --- | --- | --- |
-| `TTL`의 초 계산 | 올림: 5 | 반올림: 4 (위 `PTTL` 4291밀리초) |
+| `TTL`의 초 계산 | 올림: 5 | 반올림: 4 (화면의 `PTTL`은 4291밀리초) |
 | `used_memory` | 키와 값의 바이트만: 8 | 내부 구조까지 포함: 키 1개에 871680 |
 | 기본 비우기 정책 | 항상 비움(LRU 또는 LFU) | `noeviction`, 비우지 않고 쓰기를 거절 |
 | OOM 문구 | `used_memory`, 마침표 없음 | `used memory`, 마침표 있음 |
@@ -523,7 +696,7 @@ grep 종료 코드 1
 ```
 
 - 해시 맵의 버킷 배열은 번호 접근, 길이 확인, 새 배열로 교체만 합니다(5-1 코드 그대로).
-- 사용 순서는 직접 만든 `LinkedList`로만 관리합니다. `eviction.py`의 `list`는 LFU의 횟수별 리스트를 번호로 고르는 배열입니다.
+- 사용 순서는 코드로 구현한 `LinkedList`로만 관리합니다. `eviction.py`의 `list`는 LFU의 횟수별 리스트를 번호로 고르는 배열입니다.
 - 네트워크, 저장 파일(영속성), 동시성 처리는 없습니다.
 
 ## 보너스 과제
